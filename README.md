@@ -39,7 +39,7 @@ modern, testable codebase.
 - **Archive (native, local)**: `kaydet` on an entry stores it locally; `arşiv`
   lists the saved entries (topic title, body, author/date) with delete.
 - **Messages (native)**: `mesajlar` opens a native inbox (correspondent, unread
-  count badge, preview, date) and tapping a row shows the conversation as native
+  count badge, preview, date; older pages load while scrolling) and tapping a row shows the conversation as native
   chat bubbles. A reply box at the bottom sends messages (scrapes the
   anti-forgery token from the thread, posts to `/mesaj/yolla`) — verified
   on-device. The thread top bar has a **konuşmayı sil** action (eksi only

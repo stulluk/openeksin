@@ -79,6 +79,7 @@ import com.drejo.openeksin.data.remote.Endpoints
 import com.drejo.openeksin.data.remote.LoginActivity
 import com.drejo.openeksin.ui.entry.EntryComposeScreen
 import com.drejo.openeksin.ui.entry.EntryListScreen
+import com.drejo.openeksin.ui.message.InboxModel
 import com.drejo.openeksin.ui.message.MessageThreadScreen
 import com.drejo.openeksin.ui.message.MessagesScreen
 import com.drejo.openeksin.ui.profile.AuthorEntriesScreen
@@ -137,7 +138,7 @@ private fun AppRoot() {
     fun navigate(screen: Screen) { backStack.add(screen) }
     fun back() { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
     var reloadKey by remember { mutableIntStateOf(0) }
-    var messagesReload by remember { mutableIntStateOf(0) }
+    var inbox by remember { mutableStateOf(InboxModel(repository)) }
 
     LaunchedEffect(Unit) { SessionManager.refresh() }
 
@@ -207,7 +208,10 @@ private fun AppRoot() {
                 RelationStore.clear()
                 reloadKey++
             },
-            onOpenMessages = { navigate(Screen.Messages) },
+            onOpenMessages = {
+                inbox = InboxModel(repository)
+                navigate(Screen.Messages)
+            },
             onOpenFeed = { feed -> navigate(Screen.FeedScreen(feed)) },
             onOpenSearch = { navigate(Screen.Search) },
             onOpenArchive = { navigate(Screen.Archive) },
@@ -240,16 +244,16 @@ private fun AppRoot() {
         )
 
         Screen.Messages -> MessagesScreen(
+            inbox = inbox,
             onBack = { back() },
             onOpenThread = { navigate(Screen.Thread(it)) },
-            reloadKey = messagesReload,
         )
 
         is Screen.Thread -> MessageThreadScreen(
             thread = current.thread,
             onBack = { back() },
             onOpenLink = onOpenLink,
-            onDeleted = { messagesReload++; back() },
+            onDeleted = { inbox.remove(current.thread); back() },
         )
 
         is Screen.FeedScreen -> StandaloneFeedScreen(

@@ -10,6 +10,9 @@ data class MessageThread(
     val date: String,
 )
 
+/** One page of the message inbox. */
+data class InboxPage(val threads: List<MessageThread>, val pageCount: Int)
+
 /** A single message inside a conversation thread. */
 data class Message(
     val incoming: Boolean,

@@ -2,7 +2,7 @@ package com.drejo.openeksin.data
 
 import com.drejo.openeksin.data.model.AuthorEntry
 import com.drejo.openeksin.data.model.Message
-import com.drejo.openeksin.data.model.MessageThread
+import com.drejo.openeksin.data.model.InboxPage
 import com.drejo.openeksin.data.model.Topic
 import com.drejo.openeksin.data.model.TopicDetail
 import com.drejo.openeksin.data.remote.EksiClient
@@ -295,9 +295,10 @@ class EksiRepository {
     suspend fun authorEntries(nick: String, page: Int = 1): Pair<List<AuthorEntry>, Boolean> =
         authorFeed(Endpoints.authorEntriesPath(nick), nick, page)
 
-    /** Loads the message inbox (requires an authenticated session). */
-    suspend fun messages(): List<MessageThread> = withContext(Dispatchers.IO) {
-        MessageScraper.parseInbox(EksiClient.getHtml(Endpoints.MESSAGES, ajaxPartial = false))
+    /** Loads one page of the message inbox, newest first (requires an authenticated session). */
+    suspend fun messages(page: Int = 1): InboxPage = withContext(Dispatchers.IO) {
+        val url = if (page <= 1) Endpoints.MESSAGES else "${Endpoints.MESSAGES}?p=$page"
+        MessageScraper.parseInbox(EksiClient.getHtml(url, ajaxPartial = false))
     }
 
     /** Loads a single conversation thread by its relative link. */

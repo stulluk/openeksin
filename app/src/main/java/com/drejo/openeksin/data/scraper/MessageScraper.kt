@@ -1,5 +1,6 @@
 package com.drejo.openeksin.data.scraper
 
+import com.drejo.openeksin.data.model.InboxPage
 import com.drejo.openeksin.data.model.Message
 import com.drejo.openeksin.data.model.MessageThread
 import org.jsoup.Jsoup
@@ -15,10 +16,10 @@ class MessageLayoutException : Exception("mesaj sayfası okunamadı (site deği�
  */
 object MessageScraper {
 
-    /** Parses the inbox rows; throws [MessageLayoutException] if this is not an inbox page. */
-    fun parseInbox(html: String): List<MessageThread> {
+    /** Parses one inbox page; throws [MessageLayoutException] if this is not an inbox page. */
+    fun parseInbox(html: String): InboxPage {
         val page = Jsoup.parse(html).selectFirst(".msg-list-page") ?: throw MessageLayoutException()
-        return page.select("li.msg-list-item").mapNotNull { item ->
+        val threads = page.select("li.msg-list-item").mapNotNull { item ->
             val link = item.attr("data-thread-url").ifEmpty {
                 item.selectFirst("a.msg-list-thread-link")?.attr("href").orEmpty()
             }
@@ -35,6 +36,9 @@ object MessageScraper {
                 date = (time?.text()?.takeIf { it.isNotBlank() } ?: time?.attr("datetime")).orEmpty(),
             )
         }
+        // The pager is missing when everything fits on one page.
+        val pageCount = page.selectFirst(".msg-list-pager .pager")?.attr("data-pagecount")?.toIntOrNull()
+        return InboxPage(threads, pageCount ?: 1)
     }
 
     /** Parses a conversation; each date is the day label plus the time of the message. */

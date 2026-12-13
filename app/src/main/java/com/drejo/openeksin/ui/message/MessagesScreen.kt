@@ -31,6 +31,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -53,6 +54,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
 import com.drejo.openeksin.R
 import com.drejo.openeksin.data.model.ContentSegment
+import com.drejo.openeksin.ui.watchNearEnd
 import com.drejo.openeksin.ui.entry.buildSegmentsSpannable
 import com.drejo.openeksin.ui.entry.handleEntryLink
 import com.drejo.openeksin.data.EksiRepository
@@ -61,41 +63,54 @@ import com.drejo.openeksin.data.model.MessageThread
 import com.drejo.openeksin.ui.theme.EksiPalette
 import com.drejo.openeksin.ui.theme.LocalEkColors
 
-private sealed interface InboxState {
-    data object Loading : InboxState
-    data class Success(val threads: List<MessageThread>) : InboxState
-    data class Error(val message: String) : InboxState
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MessagesScreen(onBack: () -> Unit, onOpenThread: (MessageThread) -> Unit, reloadKey: Int = 0) {
-    val repository = remember { EksiRepository() }
-    val state by produceState<InboxState>(InboxState.Loading, reloadKey) {
-        value = try {
-            InboxState.Success(repository.messages())
-        } catch (e: Exception) {
-            InboxState.Error(e.message ?: "error")
-        }
+fun MessagesScreen(inbox: InboxModel, onBack: () -> Unit, onOpenThread: (MessageThread) -> Unit) {
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(inbox) {
+        inbox.refresh()
+        inbox.listState.watchNearEnd(threshold = 10) { inbox.loadMore() }
     }
 
     Scaffold(topBar = { MessageTopBar(title = "mesajlar", onBack = onBack) }) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-            when (val s = state) {
-                is InboxState.Loading ->
+            val error = inbox.error
+            when {
+                error != null ->
+                    Text(error, modifier = Modifier.align(Alignment.Center).padding(24.dp))
+
+                !inbox.loaded ->
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
 
-                is InboxState.Error ->
-                    Text(s.message, modifier = Modifier.align(Alignment.Center).padding(24.dp))
+                inbox.threads.isEmpty() ->
+                    Text("mesaj yok", modifier = Modifier.align(Alignment.Center))
 
-                is InboxState.Success ->
-                    if (s.threads.isEmpty()) {
-                        Text("mesaj yok", modifier = Modifier.align(Alignment.Center))
-                    } else {
-                        LazyColumn(modifier = Modifier.fillMaxSize()) {
-                            items(s.threads, key = { it.threadId }) { thread ->
-                                ThreadRow(thread, onClick = { onOpenThread(thread) })
-                                HorizontalDivider(color = LocalEkColors.current.divider)
+                else ->
+                    LazyColumn(state = inbox.listState, modifier = Modifier.fillMaxSize()) {
+                        items(inbox.threads, key = { it.threadId }) { thread ->
+                            ThreadRow(
+                                thread,
+                                onClick = {
+                                    inbox.markRead(thread)
+                                    onOpenThread(thread)
+                                },
+                            )
+                            HorizontalDivider(color = LocalEkColors.current.divider)
+                        }
+                        if (inbox.hasMore) {
+                            item(key = "load-more") {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (inbox.loadMoreFailed) {
+                                        TextButton(onClick = { scope.launch { inbox.loadMore() } }) {
+                                            Text("yüklenemedi, tekrar dene")
+                                        }
+                                    } else {
+                                        CircularProgressIndicator()
+                                    }
+                                }
                             }
                         }
                     }
