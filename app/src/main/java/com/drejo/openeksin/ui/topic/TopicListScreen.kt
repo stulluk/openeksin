@@ -79,17 +79,34 @@ fun FeedPage(
         topics.addAll(items)
     }
 
-    suspend fun loadAndShowFirstPage(generation: Int) {
+    suspend fun loadAndShowFirstPage(generation: Int): List<Topic> {
         val first = repository.topics(feed.path, 1)
-        if (generation != loadGeneration) return
+        if (generation != loadGeneration) return emptyList()
         hasMore = true
         nextPage = 2
         cloudflareUrl = null
         errorMessage = null
         loadGate.reset()
-        val display = enrichIfDebe(first)
-        replaceTopics(display, generation)
-        hasMore = display.isNotEmpty()
+        // Show the list immediately; debe favorite counts are fetched in the background
+        // (~50 HTTP calls) and must not block the first paint.
+        replaceTopics(first, generation)
+        hasMore = first.isNotEmpty()
+        return first
+    }
+
+    fun enrichDebeInBackground(first: List<Topic>, generation: Int) {
+        if (first.isEmpty() || !repository.isDebeFeed(feed.path)) return
+        scope.launch {
+            try {
+                loadMutex.withLock {
+                    if (generation != loadGeneration) return@launch
+                    val enriched = enrichIfDebe(first)
+                    replaceTopics(enriched, generation)
+                }
+            } catch (_: Exception) {
+                // Keep the unenriched list visible if enrichment fails.
+            }
+        }
     }
 
     LaunchedEffect(feed.path, reloadKey) {
@@ -99,7 +116,8 @@ fun FeedPage(
         loadingMore = false
         refreshing = false
         try {
-            loadAndShowFirstPage(generation)
+            val first = loadAndShowFirstPage(generation)
+            enrichDebeInBackground(first, generation)
         } catch (e: CloudflareException) {
             cloudflareUrl = e.challengeUrl
         } catch (e: Exception) {
@@ -125,10 +143,12 @@ fun FeedPage(
             refreshing = true
             scope.launch {
                 val generation = ++loadGeneration
+                repository.invalidateEntryCache()
                 try {
-                    loadMutex.withLock {
+                    val first = loadMutex.withLock {
                         loadAndShowFirstPage(generation)
                     }
+                    enrichDebeInBackground(first, generation)
                 } catch (e: CloudflareException) {
                     cloudflareUrl = e.challengeUrl
                 } catch (e: Exception) {
@@ -231,5 +251,3 @@ private fun CenteredMessage(
         }
     }
 }
-
-

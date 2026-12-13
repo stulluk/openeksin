@@ -14,6 +14,9 @@ import org.jsoup.nodes.Element
  */
 object EntryScraper {
 
+    fun showAllUrlFromHtml(html: String): String =
+        Jsoup.parse(html).selectFirst(".showall")?.attr("href").orEmpty()
+
     fun parse(html: String): TopicDetail {
         val doc = Jsoup.parse(html)
 
@@ -21,7 +24,10 @@ object EntryScraper {
         val title = titleEl?.attr("data-title")?.trim().orEmpty()
         val titlePath = titleEl?.selectFirst("a[itemprop=url]")?.attr("href").orEmpty()
 
-        val entries = doc.select("#entry-item-list > li").mapNotNull { li ->
+        val entryNodes = doc.select("#entry-item-list > li")
+            .ifEmpty { doc.select("#entry-item-list li") }
+            .ifEmpty { doc.select("li#entry-item") }
+        val entries = entryNodes.mapNotNull { li ->
             val content = li.selectFirst(".content") ?: return@mapNotNull null
             val segments = HtmlSegmentParser.parse(content)
             Entry(

@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.CoroutineScope
@@ -84,6 +85,7 @@ import com.drejo.openeksin.data.remote.TopicUrl
 import com.drejo.openeksin.ui.theme.EksiPalette
 import com.drejo.openeksin.ui.theme.LocalEkColors
 import com.drejo.openeksin.util.PerfTrace
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -118,22 +120,26 @@ fun EntryListScreen(
         PerfTrace.markEntryScreenOpen(topic.link)
     }
 
-    var activeLink by remember(topic.link) { mutableStateOf(topic.link) }
+    var activeLink by remember(topic.link) {
+        mutableStateOf(TopicUrl.normalizeRelativeLink(topic.link))
+    }
     var topicMeta by remember { mutableStateOf<TopicDetail?>(null) }
     var isTracked by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var findOpen by remember { mutableStateOf(false) }
+    var linkLoadEpoch by remember { mutableIntStateOf(0) }
 
     var pageCount by remember(activeLink, reloadKey) {
         mutableIntStateOf(
             repository.peekEntries(activeLink, 1)?.pageCount?.coerceAtLeast(1) ?: 1,
         )
     }
-    val pagerState = rememberPagerState(pageCount = { pageCount.coerceAtLeast(1) })
-
     fun navigateTopicLink(link: String) {
-        activeLink = link
-        scope.launch { pagerState.scrollToPage(0) }
+        val normalized = TopicUrl.normalizeRelativeLink(link)
+        repository.invalidateEntryPath(normalized)
+        topicMeta = null
+        linkLoadEpoch++
+        activeLink = normalized
     }
 
     val topicBasePath = remember(topicMeta, activeLink) {
@@ -141,7 +147,6 @@ fun EntryListScreen(
         TopicUrl.clean(if (path.startsWith("http")) path.removePrefix(Endpoints.BASE) else path)
     }
 
-    val currentPage = pagerState.currentPage + 1
     val displayTitle = topicMeta?.title?.ifBlank { topic.title } ?: topic.title
     val shareUrl = remember(topicMeta, activeLink) {
         val path = topicMeta?.titlePath?.takeIf { it.isNotBlank() } ?: activeLink
@@ -238,10 +243,13 @@ fun EntryListScreen(
         )
     }
 
-    Scaffold(
-        topBar = {
-            Column {
-                TopAppBar(
+    key(activeLink) {
+        val pagerState = rememberPagerState(pageCount = { pageCount.coerceAtLeast(1) })
+        val currentPage = pagerState.currentPage + 1
+        Scaffold(
+            topBar = {
+                Column {
+                    TopAppBar(
                     title = {
                         Text(
                             text = displayTitle,
@@ -274,48 +282,52 @@ fun EntryListScreen(
                         actionIconContentColor = Color.White,
                     ),
                 )
-                if (pageCount > 1) {
-                    PagerBar(
-                        current = currentPage,
-                        count = pageCount,
-                        onFirst = { scope.launch { pagerState.scrollToPage(0) } },
-                        onLast = { scope.launch { pagerState.scrollToPage(pageCount - 1) } },
+                    if (pageCount > 1) {
+                        PagerBar(
+                            current = currentPage,
+                            count = pageCount,
+                            onFirst = { scope.launch { pagerState.scrollToPage(0) } },
+                            onLast = { scope.launch { pagerState.scrollToPage(pageCount - 1) } },
+                        )
+                    }
+                }
+            },
+        ) { innerPadding ->
+            val listBg = LocalEkColors.current.entryListBg
+            val topicSessionKey = remember(activeLink) { TopicUrl.clean(activeLink) }
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .background(listBg),
+                beyondViewportPageCount = 0,
+                userScrollEnabled = pageCount > 1,
+            ) { pageIndex ->
+                key(pageIndex) {
+                    EntryPage(
+                        sessionKey = topicSessionKey,
+                        topic = topic.copy(title = displayTitle, link = activeLink),
+                        page = pageIndex + 1,
+                        topicPageCount = pageCount,
+                        pagerState = pagerState,
+                        reloadKey = reloadKey,
+                        linkLoadEpoch = linkLoadEpoch,
+                        listBg = listBg,
+                        repository = repository,
+                        onVerifyCloudflare = onVerifyCloudflare,
+                        onOpenLink = onOpenLink,
+                        onOpenAuthor = onOpenAuthor,
+                        onPageCount = { count -> if (count > 0) pageCount = count },
+                        onMeta = { detail ->
+                            topicMeta = detail
+                            isTracked = detail.isTracked
+                        },
+                        onCompose = onCompose,
+                        onReload = onReload,
                     )
                 }
             }
-        },
-    ) { innerPadding ->
-        val listBg = LocalEkColors.current.entryListBg
-        val topicSessionKey = remember(activeLink) { TopicUrl.clean(activeLink) }
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .background(listBg),
-            beyondViewportPageCount = 0,
-            userScrollEnabled = pageCount > 1,
-        ) { pageIndex ->
-            EntryPage(
-                sessionKey = topicSessionKey,
-                topic = topic.copy(title = displayTitle, link = activeLink),
-                page = pageIndex + 1,
-                topicPageCount = pageCount,
-                pagerState = pagerState,
-                reloadKey = reloadKey,
-                listBg = listBg,
-                repository = repository,
-                onVerifyCloudflare = onVerifyCloudflare,
-                onOpenLink = onOpenLink,
-                onOpenAuthor = onOpenAuthor,
-                onPageCount = { count -> if (count > 0) pageCount = count },
-                onMeta = { detail ->
-                    topicMeta = detail
-                    isTracked = detail.isTracked
-                },
-                onCompose = onCompose,
-                onReload = onReload,
-            )
         }
     }
 }
@@ -329,6 +341,7 @@ private fun EntryPage(
     topicPageCount: Int,
     pagerState: PagerState,
     reloadKey: Int,
+    linkLoadEpoch: Int,
     listBg: Color,
     repository: EksiRepository,
     onVerifyCloudflare: (String) -> Unit,
@@ -346,7 +359,7 @@ private fun EntryPage(
     }
     var baseDetail by remember(sessionKey, page) { mutableStateOf(prefetched) }
     var initialLoading by remember(sessionKey, page) { mutableStateOf(prefetched == null) }
-    var loadError by remember { mutableStateOf<EntryUiState?>(null) }
+    var loadError by remember(sessionKey, page) { mutableStateOf<EntryUiState?>(null) }
     val entries = remember(sessionKey, page) {
         mutableStateListOf<Entry>().apply {
             prefetched?.entries?.let { addAll(it) }
@@ -355,17 +368,17 @@ private fun EntryPage(
     var nextPageToLoad by remember(sessionKey, page) { mutableIntStateOf(page + 1) }
     var loadingMore by remember { mutableStateOf(false) }
     var menuEntry by remember { mutableStateOf<Entry?>(null) }
-    val loadGate = remember { LoadGate() }
+    val loadGate = remember(sessionKey, page) { LoadGate() }
 
-    LaunchedEffect(sessionKey, page, topic.link, reloadKey) {
-        if (reloadKey == 0) {
-            repository.peekEntries(topic.link, page)?.let { cached ->
+    LaunchedEffect(sessionKey, page, topic.link, reloadKey, linkLoadEpoch) {
+        if (reloadKey == 0 && linkLoadEpoch == 0) {
+            repository.peekEntries(topic.link, page)?.takeIf { it.entries.isNotEmpty() }?.let { cached ->
                 EntrySpannableCache.warm(cached.entries)
                 baseDetail = cached
-                if (entries.isEmpty()) {
-                    entries.addAll(cached.entries)
-                }
+                entries.clear()
+                entries.addAll(cached.entries)
                 initialLoading = false
+                loadError = null
                 onPageCount(cached.pageCount)
                 onMeta(cached)
                 loadGate.reset()
@@ -389,12 +402,32 @@ private fun EntryPage(
             entries.addAll(detail.entries)
             PerfTrace.markEntryFetchEnd(topic.link, page, detail.entries.size)
             PerfTrace.logScroll("fetch_meta", "pageCount=${detail.pageCount} entries=${detail.entries.size}")
+        } catch (_: CancellationException) {
+            return@LaunchedEffect
         } catch (e: CloudflareException) {
             loadError = EntryUiState.NeedsCloudflare(e.challengeUrl)
         } catch (e: Exception) {
             loadError = EntryUiState.Error(e.message ?: "error")
         } finally {
             initialLoading = false
+        }
+        if (entries.isEmpty() && page == 1 && loadError == null) {
+            repository.invalidateEntryPath(topic.link)
+            try {
+                val retry = repository.entries(topic.link, page)
+                if (retry.entries.isNotEmpty()) {
+                    withContext(Dispatchers.Default) { EntrySpannableCache.warm(retry.entries) }
+                    baseDetail = retry
+                    entries.clear()
+                    entries.addAll(retry.entries)
+                    onPageCount(retry.pageCount)
+                    onMeta(retry)
+                }
+            } catch (_: CancellationException) {
+                return@LaunchedEffect
+            } catch (_: Exception) {
+                /* keep empty */
+            }
         }
     }
 

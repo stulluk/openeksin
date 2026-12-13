@@ -165,7 +165,10 @@ private fun AppRoot() {
     }
     val onTopicClick: (Topic) -> Unit = { topic ->
         PerfTrace.markTopicTap(topic.link)
-        scope.launch { repository.prefetchEntries(topic.link, 1) }
+        // Single-entry debe links race when prefetched in parallel with the entry screen load.
+        if (!topic.link.contains("/entry/")) {
+            scope.launch { repository.prefetchEntries(topic.link, 1) }
+        }
         navigate(Screen.Entries(topic))
     }
     val onOpenLink: (String, String) -> Unit = { href, title ->

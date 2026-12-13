@@ -23,9 +23,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -92,7 +97,7 @@ class EksiRepository {
 
     /** Warms the entry cache before navigation so the first paint is faster. */
     fun prefetchEntries(path: String, page: Int = 1) {
-        EntryCache.prefetch(path, page) { loadEntriesUncached(path, page) }
+        EntryCache.prefetch(path, page) { loadEntriesForPage(path, page) }
     }
 
     /**
@@ -100,20 +105,66 @@ class EksiRepository {
      * (e.g. "/baslik--123" or "/entry/456?debe=true") or an absolute URL.
      */
     suspend fun entries(path: String, page: Int = 1): TopicDetail = withContext(Dispatchers.IO) {
-        EntryCache.getOrLoad(path, page) { loadEntriesUncached(path, page) }
+        EntryCache.getOrLoad(path, page) { loadEntriesForPage(path, page) }
     }
 
-    private suspend fun loadEntriesUncached(path: String, page: Int): TopicDetail {
-        val base = if (path.startsWith("http")) path else Endpoints.BASE + path
-        val url = if (page <= 1) {
-            base
-        } else if (base.contains("?")) {
-            "$base&p=$page"
-        } else {
-            "$base?p=$page"
-        }
+    private suspend fun loadEntriesUncached(path: String, page: Int, allowShowAllRedirect: Boolean = true): TopicDetail {
+        val relative = TopicUrl.normalizeRelativeLink(path)
+        val requestPath = TopicUrl.paginatedEntryPath(relative, page)
+        val url = Endpoints.BASE + requestPath
         val html = EksiClient.getHtml(url, ajaxPartial = false)
-        return EntryScraper.parse(html)
+        val detail = EntryScraper.parse(html)
+        if (
+            allowShowAllRedirect &&
+            page == 1 &&
+            detail.entries.isEmpty() &&
+            relative.contains("/entry/")
+        ) {
+            EntryScraper.showAllUrlFromHtml(html)
+                .takeIf { it.isNotBlank() }
+                ?.let { showAll ->
+                    return loadEntriesUncached(
+                        TopicUrl.normalizeRelativeLink(showAll),
+                        page,
+                        allowShowAllRedirect = false,
+                    )
+                }
+        }
+        return detail
+    }
+
+    /** Retries once when the first response parses to zero entries (prefetch / transient HTML races). */
+    private suspend fun loadEntryAjaxFallback(relative: String): TopicDetail? {
+        val entryId = entryIdFromLink(relative) ?: return null
+        val referer = Endpoints.BASE + relative
+        val html = EksiClient.getHtml(Endpoints.ENTRY + entryId, ajaxPartial = true, referer = referer)
+        return EntryScraper.parse(html).takeIf { it.entries.isNotEmpty() }
+    }
+
+    private suspend fun loadEntriesForPage(path: String, page: Int): TopicDetail {
+        val relative = TopicUrl.normalizeRelativeLink(path)
+        if (page == 1 && relative.contains("/entry/")) {
+            loadEntryAjaxFallback(relative)?.let { return it }
+        }
+        val first = loadEntriesUncached(relative, page)
+        if (first.entries.isNotEmpty() || page > 1) return first
+        if (relative.contains("focusto=")) {
+            val stripped = TopicUrl.stripQueryParam(relative, "focusto")
+            if (stripped != relative) {
+                val withoutFocus = loadEntriesUncached(stripped, page)
+                if (withoutFocus.entries.isNotEmpty()) return withoutFocus
+            }
+        }
+        if (relative.contains("/entry/")) {
+            val withoutDebe = TopicUrl.stripQueryParam(relative, "debe")
+            if (withoutDebe != relative) {
+                val noDebe = loadEntriesUncached(withoutDebe, page)
+                if (noDebe.entries.isNotEmpty()) return noDebe
+            }
+            delay(400)
+            loadEntryAjaxFallback(relative)?.let { return it }
+        }
+        return first
     }
 
     private object EntryCache {
@@ -121,16 +172,30 @@ class EksiRepository {
         private val completed = ConcurrentHashMap<String, TopicDetail>()
         private val inflight = ConcurrentHashMap<String, Deferred<TopicDetail>>()
 
-        private fun key(path: String, page: Int) = "$path|$page"
+        private fun key(path: String, page: Int) =
+            "${TopicUrl.normalizeRelativeLink(path)}|$page"
+
+        private suspend fun storeIfCurrent(cacheKey: String, detail: TopicDetail) {
+            if (inflight[cacheKey] !== coroutineContext.job) return
+            if (detail.entries.isEmpty()) return
+            completed[cacheKey] = detail
+        }
 
         fun prefetch(path: String, page: Int, loader: suspend () -> TopicDetail) {
             val cacheKey = key(path, page)
             if (completed.containsKey(cacheKey) || inflight.containsKey(cacheKey)) return
             inflight[cacheKey] = prefetchScope.async {
                 try {
-                    loader().also { completed[cacheKey] = it }
+                    val detail = loader()
+                    ensureActive()
+                    storeIfCurrent(cacheKey, detail)
+                    detail
+                } catch (_: CancellationException) {
+                    throw CancellationException()
                 } finally {
-                    inflight.remove(cacheKey)
+                    if (inflight[cacheKey] === coroutineContext.job) {
+                        inflight.remove(cacheKey)
+                    }
                 }
             }
         }
@@ -138,14 +203,27 @@ class EksiRepository {
         suspend fun getOrLoad(path: String, page: Int, loader: suspend () -> TopicDetail): TopicDetail {
             val cacheKey = key(path, page)
             completed[cacheKey]?.let { return it }
-            inflight[cacheKey]?.let { return it.await() }
+            inflight[cacheKey]?.let { deferred ->
+                val fromPrefetch = deferred.await()
+                if (fromPrefetch.entries.isNotEmpty()) return fromPrefetch
+                inflight.remove(cacheKey)
+            }
             return coroutineScope {
                 val job = async {
-                    loader().also { completed[cacheKey] = it }
+                    val detail = loader()
+                    ensureActive()
+                    storeIfCurrent(cacheKey, detail)
+                    detail
                 }
                 inflight[cacheKey] = job
                 try {
-                    job.await()
+                    var detail = job.await()
+                    if (detail.entries.isEmpty() && page == 1) {
+                        inflight.remove(cacheKey)
+                        detail = loader()
+                        storeIfCurrent(cacheKey, detail)
+                    }
+                    detail
                 } finally {
                     inflight.remove(cacheKey)
                 }
@@ -153,10 +231,31 @@ class EksiRepository {
         }
 
         fun peek(path: String, page: Int): TopicDetail? = completed[key(path, page)]
+
+        fun invalidateAll() {
+            inflight.values.forEach { it.cancel() }
+            inflight.clear()
+            completed.clear()
+        }
+
+        fun invalidatePath(path: String) {
+            val prefix = "${TopicUrl.normalizeRelativeLink(path)}|"
+            completed.keys.filter { it.startsWith(prefix) }.forEach { completed.remove(it) }
+            inflight.keys.filter { it.startsWith(prefix) }.forEach { key ->
+                inflight.remove(key)?.cancel()
+            }
+        }
     }
 
     /** Returns cached topic page data if prefetch or a prior load already completed. */
-    fun peekEntries(path: String, page: Int = 1): TopicDetail? = EntryCache.peek(path, page)
+    fun peekEntries(path: String, page: Int = 1): TopicDetail? =
+        EntryCache.peek(TopicUrl.normalizeRelativeLink(path), page)
+
+    /** Drops all cached topic pages (e.g. after a feed pull-to-refresh). */
+    fun invalidateEntryCache() = EntryCache.invalidateAll()
+
+    /** Clears cached/in-flight loads for one topic path (all pages). */
+    fun invalidateEntryPath(path: String) = EntryCache.invalidatePath(path)
 
     /** Favorites (or un-favorites) an entry. Returns true on success. */
     suspend fun favorite(entryId: String, remove: Boolean): Boolean = withContext(Dispatchers.IO) {

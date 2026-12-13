@@ -11,6 +11,38 @@ object TopicUrl {
     /** Canonical topic path without query string (relative or absolute). */
     fun clean(path: String): String = path.substringBefore("?")
 
+    /** Ensures a site-relative path (leading `/`, no host). */
+    fun normalizeRelativeLink(link: String, baseUrl: String = Endpoints.BASE): String {
+        val raw = if (link.startsWith("http")) {
+            link.removePrefix(baseUrl).removePrefix(baseUrl.removeSuffix("/"))
+        } else {
+            link
+        }
+        return if (raw.startsWith("/")) raw else "/$raw"
+    }
+
+    fun stripQueryParam(path: String, param: String): String {
+        val qIndex = path.indexOf('?')
+        if (qIndex < 0) return path
+        val base = path.substring(0, qIndex)
+        val kept = path.substring(qIndex + 1)
+            .split('&')
+            .filter { part ->
+                part.isNotBlank() && !part.startsWith("$param=")
+            }
+        return if (kept.isEmpty()) base else "$base?${kept.joinToString("&")}"
+    }
+
+    /**
+     * Path used to fetch entry list page [page]. Page 1 keeps one-shot params like `focusto`;
+     * later pages drop `focusto` so pagination returns distinct slices (Ekşi ignores `p` with focusto).
+     */
+    fun paginatedEntryPath(path: String, page: Int): String {
+        if (page <= 1) return path
+        val withoutFocus = stripQueryParam(path, "focusto")
+        return if (withoutFocus.contains("?")) "$withoutFocus&p=$page" else "$withoutFocus?p=$page"
+    }
+
     fun withParams(path: String, params: Map<String, String>): String {
         val base = clean(path)
         val query = params.entries.joinToString("&") { (k, v) ->
