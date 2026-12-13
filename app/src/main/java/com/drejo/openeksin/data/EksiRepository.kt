@@ -324,17 +324,10 @@ class EksiRepository {
         withContext(Dispatchers.IO) {
             val url = if (threadLink.startsWith("http")) threadLink else Endpoints.BASE + threadLink
             val html = EksiClient.getHtml(url, ajaxPartial = false)
-            val (token, to) = MessageScraper.parseReplyForm(html)
-            if (token.isNullOrEmpty() || to.isNullOrEmpty()) return@withContext false
-            val threadId = threadLink.substringAfterLast("/").substringBefore("?")
+            val fields = MessageScraper.parseReplyFields(html) ?: return@withContext false
             EksiClient.postFormResult(
                 Endpoints.MESSAGE_SEND,
-                mapOf(
-                    "__RequestVerificationToken" to token,
-                    "To" to to,
-                    "ThreadId" to threadId,
-                    "Message" to message,
-                ),
+                fields + ("Message" to message),
                 ajax = false,
                 referer = url,
             ).first

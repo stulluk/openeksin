@@ -4,63 +4,69 @@ import com.drejo.openeksin.data.model.Message
 import com.drejo.openeksin.data.model.MessageThread
 import org.jsoup.Jsoup
 
+/** Raised when a message page does not have the expected layout (site change or expired session). */
+class MessageLayoutException : Exception("mesaj sayfası okunamadı (site değişmiş veya oturum kapanmış olabilir)")
+
 /**
- * Parses eksisozluk message pages. Mirrors the selectors used by the original
- * app: the inbox is `#threads > article`, a conversation is
- * `#message-thread > article` (with `incoming`/`outgoing` classes).
+ * Parses eksisozluk message pages (the "msg-v2" layout, live since December 2026):
+ * the inbox is `.msg-list-page` with `li.msg-list-item` rows, a conversation is
+ * `#msg-thread-body` with `.msg-row` bubbles (`from-them` / `from-me`) grouped
+ * under `.msg-day-sep` day labels.
  */
 object MessageScraper {
 
+    /** Parses the inbox rows; throws [MessageLayoutException] if this is not an inbox page. */
     fun parseInbox(html: String): List<MessageThread> {
-        return Jsoup.parse(html).select("#threads article").mapNotNull { article ->
-            val threadId = article.selectFirst("input[name=threadId]")?.attr("value")
-                ?: return@mapNotNull null
-            val a = article.selectFirst("a[href^=/mesaj/]") ?: article.selectFirst("a")
-            val h2 = a?.selectFirst("h2")
-            val nick = h2?.ownText()?.trim().orEmpty()
-            val badge = h2?.selectFirst("small")?.text()?.trim().orEmpty()
-            val previewEl = a?.selectFirst("p")
-            val preview = previewEl?.let { el ->
-                HtmlSegmentParser.parse(el).joinToString("") { s -> s.text }.trim()
-            }.orEmpty()
-            val time = article.selectFirst("time")
-            val date = (time?.text()?.takeIf { it.isNotBlank() } ?: time?.attr("datetime")).orEmpty()
+        val page = Jsoup.parse(html).selectFirst(".msg-list-page") ?: throw MessageLayoutException()
+        return page.select("li.msg-list-item").mapNotNull { item ->
+            val link = item.attr("data-thread-url").ifEmpty {
+                item.selectFirst("a.msg-list-thread-link")?.attr("href").orEmpty()
+            }
+            if (link.isEmpty()) return@mapNotNull null
+            val time = item.selectFirst("time.msg-list-date")
             MessageThread(
-                threadId = threadId,
-                link = a?.attr("href").orEmpty(),
-                nick = nick,
-                unreadCount = badge,
-                preview = preview,
-                date = date,
-            )
-        }
-    }
-
-    fun parseThread(html: String): List<Message> {
-        return Jsoup.parse(html).select("#message-thread article").map { article ->
-            val time = article.selectFirst("time")
-            val body = article.selectFirst("p")
-            val segments = body?.let { HtmlSegmentParser.parse(it) }.orEmpty()
-            Message(
-                incoming = article.hasClass("incoming"),
-                text = segments.joinToString("") { it.text }.trim().ifEmpty {
-                    body?.text()?.trim().orEmpty()
-                },
-                segments = segments,
+                threadId = item.attr("data-thread-id").ifEmpty { link },
+                link = link,
+                nick = item.attr("data-nick").ifEmpty {
+                    item.selectFirst(".msg-list-nick")?.text().orEmpty()
+                }.trim(),
+                unreadCount = item.attr("data-unread-count").takeIf { it != "0" }.orEmpty(),
+                preview = item.selectFirst(".msg-list-preview")?.text()?.trim().orEmpty(),
                 date = (time?.text()?.takeIf { it.isNotBlank() } ?: time?.attr("datetime")).orEmpty(),
             )
         }
     }
 
-    /** The reply form's anti-forgery token and recipient on a thread page. */
-    fun parseReplyForm(html: String): Pair<String?, String?> {
-        val doc = Jsoup.parse(html)
-        val token = doc.selectFirst("form[action=/mesaj/yolla] input[name=__RequestVerificationToken]")
-            ?.attr("value")
-            ?: doc.selectFirst("input[name=__RequestVerificationToken]")?.attr("value")
-        val to = doc.selectFirst("#To")?.attr("value")
-            ?: doc.selectFirst("input[name=To]")?.attr("value")
-        return token to to
+    /** Parses a conversation; each date is the day label plus the time of the message. */
+    fun parseThread(html: String): List<Message> {
+        val thread = Jsoup.parse(html).selectFirst("#msg-thread-body") ?: throw MessageLayoutException()
+        var day = ""
+        return thread.select(".msg-day-sep, .msg-row").mapNotNull { row ->
+            if (row.hasClass("msg-day-sep")) {
+                day = row.text().trim()
+                return@mapNotNull null
+            }
+            val body = row.selectFirst(".msg-bubble-text")
+            val segments = body?.let { HtmlSegmentParser.parse(it) }.orEmpty()
+            val time = row.selectFirst(".msg-bubble-time time")?.text()?.trim().orEmpty()
+            Message(
+                incoming = !row.hasClass("from-me"),
+                text = segments.joinToString("") { it.text }.trim(),
+                segments = segments,
+                date = "$day $time".trim(),
+            )
+        }
+    }
+
+    /**
+     * The hidden fields of the reply form on a thread page (anti-forgery token,
+     * recipient, thread id, reply flag), or null if the form is incomplete.
+     */
+    fun parseReplyFields(html: String): Map<String, String>? {
+        val form = Jsoup.parse(html).selectFirst("#message-send-form") ?: return null
+        val fields = form.select("input[type=hidden][name]").associate { it.attr("name") to it.attr("value") }
+        val complete = listOf("__RequestVerificationToken", "To", "ThreadId").all { !fields[it].isNullOrEmpty() }
+        return fields.takeIf { complete }
     }
 
     /** The new-message token from an entry/topic page (#message-send-form). */
