@@ -166,6 +166,8 @@ private fun AppRoot() {
     }
     val onTopicClick: (Topic) -> Unit = { topic ->
         PerfTrace.markTopicTap(topic.link)
+        // Pages cached on an earlier visit miss the entries written since then.
+        repository.invalidateEntryPath(topic.link)
         // Single-entry debe links race when prefetched in parallel with the entry screen load.
         if (!topic.link.contains("/entry/")) {
             scope.launch { repository.prefetchEntries(topic.link, 1) }
@@ -176,6 +178,7 @@ private fun AppRoot() {
         val isTopic = href.startsWith("/") && !href.startsWith("//") && !href.startsWith("/?")
         if (isTopic) {
             PerfTrace.markTopicTap(href)
+            repository.invalidateEntryPath(href)
             scope.launch { repository.prefetchEntries(href, 1) }
             navigate(Screen.Entries(Topic(title = title, link = href, entryCount = "")))
         } else {
